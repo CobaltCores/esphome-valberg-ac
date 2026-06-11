@@ -1,0 +1,1187 @@
+esphome:
+  name: valberg-ac
+  friendly_name: Valberg AC
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: arduino
+
+logger:
+  level: INFO
+  baud_rate: 0
+
+api:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  ap:
+    ssid: "Valberg AC Fallback"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+  local: true
+  include_internal: false
+
+remote_transmitter:
+  id: irin_tx
+  pin:
+    number: GPIO18
+    inverted: true
+  carrier_duty_percent: 100%
+  non_blocking: false
+  eot_level: true
+  rmt_symbols: 128
+
+globals:
+  - id: irin_rx_mute_until
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: valberg_power_on
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: valberg_mode_code
+    type: int
+    restore_value: no
+    initial_value: '4'
+  - id: valberg_fan_code
+    type: int
+    restore_value: no
+    initial_value: '1'
+  - id: valberg_target_temp
+    type: int
+    restore_value: no
+    initial_value: '24'
+  - id: valberg_swing_on
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+script:
+  - id: irin_send_frame
+    mode: single
+    parameters:
+      b0: int
+      b1: int
+      b2: int
+      b3: int
+      b4: int
+      b5: int
+      b6: int
+    then:
+      - lambda: |-
+          id(irin_rx_mute_until) = millis() + 700;
+      - remote_transmitter.transmit_raw:
+          transmitter_id: irin_tx
+          carrier_frequency: 0Hz
+          code: !lambda |-
+            const uint8_t frame[7] = {
+              static_cast<uint8_t>(b0),
+              static_cast<uint8_t>(b1),
+              static_cast<uint8_t>(b2),
+              static_cast<uint8_t>(b3),
+              static_cast<uint8_t>(b4),
+              static_cast<uint8_t>(b5),
+              static_cast<uint8_t>(b6),
+            };
+
+            std::vector<int32_t> raw;
+            raw.reserve(116);
+            raw.push_back(8800);
+            raw.push_back(-4400);
+            for (size_t byte_index = 0; byte_index < 7; byte_index++) {
+              const uint8_t value = frame[byte_index];
+              for (uint8_t bit = 0; bit < 8; bit++) {
+                raw.push_back(500);
+                raw.push_back((value & (1 << bit)) ? -1690 : -600);
+              }
+            }
+            raw.push_back(500);
+            raw.push_back(-25000);
+            return raw;
+      - lambda: |-
+          id(irin_rx_mute_until) = millis() + 250;
+
+  - id: irin_send_current_state
+    mode: single
+    parameters:
+      command_flag: int
+    then:
+      - lambda: |-
+          auto reverse_byte = [](uint8_t value) -> uint8_t {
+            value = ((value & 0xF0) >> 4) | ((value & 0x0F) << 4);
+            value = ((value & 0xCC) >> 2) | ((value & 0x33) << 2);
+            value = ((value & 0xAA) >> 1) | ((value & 0x55) << 1);
+            return value;
+          };
+
+          int mode_code = id(valberg_mode_code);
+          if (mode_code != 1 && mode_code != 2 && mode_code != 4) {
+            mode_code = 4;
+            id(valberg_mode_code) = mode_code;
+          }
+
+          int fan_code = id(valberg_fan_code);
+          if (fan_code != 1 && fan_code != 2 && fan_code != 4) {
+            fan_code = 1;
+            id(valberg_fan_code) = fan_code;
+          }
+
+          int target_temp = id(valberg_target_temp);
+          if (target_temp < 16) target_temp = 16;
+          if (target_temp > 31) target_temp = 31;
+          id(valberg_target_temp) = target_temp;
+
+          const bool power_on = id(valberg_power_on);
+          const bool is_cool = mode_code == 1;
+          const bool is_dry = mode_code == 2;
+          const bool is_fan = mode_code == 4;
+
+          bool should_send = true;
+          if (command_flag == 0x10 && (!power_on || (!is_cool && !is_fan))) {
+            should_send = false;
+          }
+          if (command_flag == 0x20 && (!power_on || !is_cool)) {
+            should_send = false;
+          }
+          if (command_flag == 0x40 && (!power_on || (!is_cool && !is_fan))) {
+            should_send = false;
+          }
+
+          uint8_t mm = static_cast<uint8_t>(mode_code);
+          if (power_on) {
+            mm |= 0x80;
+            if (command_flag == 0x10 && (is_cool || is_fan)) mm |= 0x10;
+            if (command_flag == 0x20 && is_cool) mm |= 0x20;
+          }
+
+          uint8_t fs = is_dry ? 0x01 : static_cast<uint8_t>(fan_code);
+          if (!is_dry && id(valberg_swing_on)) {
+            fs |= 0x20;
+          }
+
+          uint8_t tt = is_cool ? static_cast<uint8_t>(0x10 + (target_temp - 16)) : 0x10;
+          const uint8_t cc = static_cast<uint8_t>((0x100 - ((mm + fs + tt) & 0xFF)) & 0xFF);
+
+          const uint8_t lsb0 = 0x18;
+          const uint8_t lsb1 = reverse_byte(mm);
+          const uint8_t lsb2 = reverse_byte(fs);
+          const uint8_t lsb3 = reverse_byte(tt);
+          const uint8_t lsb4 = 0x00;
+          const uint8_t lsb5 = 0x00;
+          const uint8_t lsb6 = reverse_byte(cc);
+
+          const char *mode_name = is_cool ? "Cool" : (is_dry ? "Dry" : "Fan");
+          const char *power_name = power_on ? "ON" : "OFF";
+          const char *sent_name = should_send ? "sent" : "stored";
+
+          char state_msg[120];
+          snprintf(
+            state_msg,
+            sizeof(state_msg),
+            "%s %s temp=%d fan=%d swing=%s",
+            power_name,
+            mode_name,
+            target_temp,
+            fan_code == 1 ? 1 : (fan_code == 2 ? 2 : 3),
+            id(valberg_swing_on) ? "on" : "off"
+          );
+          id(valberg_remote_state).publish_state(state_msg);
+
+          char tx_msg[190];
+          snprintf(
+            tx_msg,
+            sizeof(tx_msg),
+            "%s %s natural=%02X %02X %02X %02X 00 00 %02X lsb=%02X %02X %02X %02X 00 00 %02X",
+            sent_name,
+            state_msg,
+            0x18,
+            mm,
+            fs,
+            tt,
+            cc,
+            lsb0,
+            lsb1,
+            lsb2,
+            lsb3,
+            lsb6
+          );
+          id(irin_last_tx).publish_state(tx_msg);
+
+          if (!should_send) {
+            return;
+          }
+
+          id(irin_send_frame).execute(lsb0, lsb1, lsb2, lsb3, lsb4, lsb5, lsb6);
+
+remote_receiver:
+  pin:
+    number: GPIO16
+    mode:
+      input: true
+      pullup: true
+    inverted: false
+  tolerance: 25%
+  filter: 20us
+  idle: 10ms
+  buffer_size: 20kb
+  on_raw:
+    then:
+      - lambda: |-
+          static uint32_t seq = 0;
+          seq++;
+
+          const bool publish_gpio16_raw_diagnostics = false;
+          if (publish_gpio16_raw_diagnostics) {
+            int32_t total = 0;
+            int32_t min_abs = 1000000;
+            int32_t max_abs = 0;
+            for (size_t i = 0; i < x.size(); i++) {
+              const int32_t v = x[i] < 0 ? -x[i] : x[i];
+              total += v;
+              if (v < min_abs) min_abs = v;
+              if (v > max_abs) max_abs = v;
+            }
+
+            char summary[120];
+            snprintf(
+              summary,
+              sizeof(summary),
+              "%lu n=%u total=%ld min=%ld max=%ld",
+              (unsigned long) seq,
+              (unsigned) x.size(),
+              (long) total,
+              (long) min_abs,
+              (long) max_abs
+            );
+            id(irin_summary).publish_state(summary);
+
+            auto publish_chunk = [&](text_sensor::TextSensor *sensor, size_t start, size_t count) {
+              char msg[245] = {0};
+              size_t used = snprintf(msg, sizeof(msg), "%lu@%u:", (unsigned long) seq, (unsigned) start);
+              for (size_t i = start; i < x.size() && i < start + count && used + 12 < sizeof(msg); i++) {
+                used += snprintf(msg + used, sizeof(msg) - used, "%s%ld", i == start ? "" : ",", (long) x[i]);
+              }
+              sensor->publish_state(msg);
+            };
+
+            publish_chunk(id(irin_raw_1), 0, 28);
+            publish_chunk(id(irin_raw_2), 28, 28);
+            publish_chunk(id(irin_raw_3), 56, 28);
+            publish_chunk(id(irin_raw_4), 84, 28);
+            publish_chunk(id(irin_raw_5), 112, 28);
+          }
+
+          auto in_range = [](int32_t value, int32_t low, int32_t high) -> bool {
+            value = value < 0 ? -value : value;
+            return value >= low && value <= high;
+          };
+
+          if (x.size() >= 146 && in_range(x[0], 3500, 5600) && in_range(x[1], 1600, 3000)) {
+            uint8_t sda_bytes[9] = {0};
+            bool sda_ok = true;
+            for (int bit = 0; bit < 72; bit++) {
+              const int pos = 2 + (bit * 2);
+              if (pos + 1 >= (int) x.size()) {
+                sda_ok = false;
+                break;
+              }
+
+              int32_t mark = x[pos] < 0 ? -x[pos] : x[pos];
+              int32_t space = x[pos + 1] < 0 ? -x[pos + 1] : x[pos + 1];
+              if (mark < 120 || mark > 480) {
+                sda_ok = false;
+                break;
+              }
+
+              if (space >= 120 && space <= 480) {
+                // bit 0
+              } else if (space >= 520 && space <= 1100) {
+                sda_bytes[bit / 8] |= (1 << (bit % 8));
+              } else {
+                sda_ok = false;
+                break;
+              }
+            }
+
+            if (sda_ok) {
+              char frame[27] = {0};
+                  char *cursor = frame;
+                  for (int i = 0; i < 9; i++) {
+                    snprintf(cursor, 4, "%02X%s", sda_bytes[i], i == 8 ? "" : " ");
+                    cursor += i == 8 ? 2 : 3;
+                  }
+                  const std::string frame_s(frame);
+                  const bool publish_sda_frame_diagnostics = false;
+
+                  auto reverse_byte = [](uint8_t value) -> uint8_t {
+                    value = ((value & 0xF0) >> 4) | ((value & 0x0F) << 4);
+                    value = ((value & 0xCC) >> 2) | ((value & 0x33) << 2);
+                    value = ((value & 0xAA) >> 1) | ((value & 0x55) << 1);
+                    return value;
+                  };
+
+                  uint16_t natural_sum = 0;
+                  for (int i = 0; i < 8; i++) {
+                    natural_sum += reverse_byte(sda_bytes[i]);
+                  }
+                  const uint8_t expected_checksum = static_cast<uint8_t>((natural_sum + 0x5A) & 0xFF);
+                  const uint8_t received_checksum = reverse_byte(sda_bytes[8]);
+                  if (received_checksum != expected_checksum) {
+                    static uint32_t last_checksum_warning_ms = 0;
+                    const uint32_t now = millis();
+                    if (now - last_checksum_warning_ms > 5000) {
+                      last_checksum_warning_ms = now;
+                      ESP_LOGW(
+                        "valberg_sda",
+                        "Bad SDA checksum frame=%s expected=%02X got=%02X",
+                        frame,
+                        expected_checksum,
+                        received_checksum
+                      );
+                    }
+                    return;
+                  }
+
+                  if (publish_sda_frame_diagnostics) {
+                    static bool have_last_capture = false;
+                    static uint8_t last_capture[9] = {0};
+                    static uint32_t capture_seq = 0;
+                    bool same_capture = have_last_capture;
+                    for (int i = 0; i < 9; i++) {
+                      same_capture = same_capture && (last_capture[i] == sda_bytes[i]);
+                    }
+                    if (!same_capture) {
+                      for (int i = 0; i < 9; i++) {
+                        last_capture[i] = sda_bytes[i];
+                      }
+                      have_last_capture = true;
+                      capture_seq++;
+
+                      char capture[45] = {0};
+                      snprintf(
+                        capture,
+                        sizeof(capture),
+                        "%lu %s %s",
+                        (unsigned long) capture_seq,
+                        sda_bytes[7] == 0x88 ? "transition" : "stable",
+                        frame
+                      );
+                      id(valberg_capture_frame).publish_state(capture);
+                    }
+                  }
+
+              auto decode_display_digit = [](uint8_t code) -> int {
+                switch (code) {
+                  case 0xFC: return 0;
+                  case 0x60: return 1;
+                  case 0xDA: return 2;
+                  case 0xF2: return 3;
+                  case 0x66: return 4;
+                  case 0xB6: return 5;
+                  case 0xBE: return 6;
+                  case 0xE0: return 7;
+                  case 0xFE: return 8;
+                  case 0xF6: return 9;
+                  default: return -1;
+                }
+              };
+
+              auto decode_temperature_code = [&](float *temperature) -> bool {
+                const int tens = decode_display_digit(sda_bytes[1]);
+                const int ones = decode_display_digit(sda_bytes[2]);
+                if (tens < 0 || ones < 0) {
+                  return false;
+                }
+
+                const int value = tens * 10 + ones;
+                if (value < 0 || value > 40) {
+                  return false;
+                }
+
+                *temperature = static_cast<float>(value);
+                return true;
+              };
+
+              auto decode_fan_speed = [](uint8_t code) -> int {
+                if (code == 0x60) return 1;
+                if (code == 0xDA) return 2;
+                if (code == 0xF2) return 3;
+                return 0;
+              };
+
+              auto publish_fan_speed = [&](int speed) {
+                if (speed == 1) id(valberg_fan_speed).publish_state("1");
+                else if (speed == 2) id(valberg_fan_speed).publish_state("2");
+                else if (speed == 3) id(valberg_fan_speed).publish_state("3");
+              };
+
+              const bool is_transition = sda_bytes[7] == 0x88;
+              const bool repeated_state = sda_bytes[1] == sda_bytes[3] && sda_bytes[2] == sda_bytes[4];
+              bool same_stable = false;
+
+              if (is_transition) {
+                static bool have_last_transition = false;
+                static uint8_t last_transition[9] = {0};
+                bool same_transition = have_last_transition;
+                for (int i = 0; i < 9; i++) {
+                  same_transition = same_transition && (last_transition[i] == sda_bytes[i]);
+                }
+                    if (!same_transition) {
+                      for (int i = 0; i < 9; i++) last_transition[i] = sda_bytes[i];
+                      have_last_transition = true;
+                      if (publish_sda_frame_diagnostics) {
+                        id(valberg_transition_frame).publish_state(frame_s);
+                      }
+                    }
+                    return;
+              } else {
+                static bool have_last_stable = false;
+                static uint8_t last_stable[9] = {0};
+                same_stable = have_last_stable;
+                for (int i = 0; i < 9; i++) {
+                  same_stable = same_stable && (last_stable[i] == sda_bytes[i]);
+                }
+                if (same_stable) {
+                  // Continue decoding: this can correct optimistic HA climate state
+                  // if an IRIN command was ignored and the bus keeps repeating the
+                  // previous stable frame.
+                  } else {
+                    for (int i = 0; i < 9; i++) last_stable[i] = sda_bytes[i];
+                    have_last_stable = true;
+                    if (publish_sda_frame_diagnostics) {
+                      id(valberg_stable_frame).publish_state(frame_s);
+                    }
+                  }
+              }
+
+              auto should_process_stable = [&](bool bus_differs) -> bool {
+                return !same_stable || bus_differs;
+              };
+
+              bool publish_climate = false;
+              if (repeated_state) {
+                const uint8_t aa = sda_bytes[1];
+                const uint8_t bb = sda_bytes[2];
+                const uint8_t family = sda_bytes[5];
+                const uint8_t status = sda_bytes[6];
+                float temperature = 0.0f;
+                const bool has_temperature = decode_temperature_code(&temperature);
+                const int fan_speed = aa == 0x8E ? decode_fan_speed(bb) : 0;
+
+                if (family == 0x00 && status == 0x14) {
+                  const bool bus_differs =
+                    id(valberg_climate).mode_differs_from_bus(0) ||
+                    id(valberg_climate).cooling_demand_differs_from_bus(false) ||
+                    id(valberg_climate).target_clear_differs_from_bus() ||
+                    (has_temperature && id(valberg_climate).current_temperature_differs_from_bus(temperature));
+                  if (!should_process_stable(bus_differs)) {
+                    return;
+                  }
+
+                  id(valberg_power_on) = false;
+                  id(valberg_power).publish_state(false);
+                  id(valberg_cooling_demand).publish_state(false);
+                  id(valberg_mode).publish_state("Off");
+                  id(valberg_fan_speed).publish_state("Off");
+                  id(valberg_target_temperature).publish_state(nanf(""));
+                  id(valberg_remote_mode).publish_state("Off");
+                  id(valberg_climate).set_mode_from_bus(0);
+                  id(valberg_climate).set_cooling_demand_from_bus(false);
+                  id(valberg_climate).clear_target_from_bus();
+                  if (has_temperature) {
+                    id(valberg_ambient_temperature).publish_state(temperature);
+                    id(valberg_climate).set_current_temperature_from_bus(temperature);
+                  }
+                  publish_climate = true;
+                } else if (aa == 0x7A && bb == 0x2E && family == 0x40 && (status == 0x00 || status == 0x04)) {
+                  const bool demand = status == 0x04;
+                  const bool bus_differs =
+                    id(valberg_climate).mode_differs_from_bus(2) ||
+                    id(valberg_climate).cooling_demand_differs_from_bus(demand) ||
+                    id(valberg_climate).target_clear_differs_from_bus() ||
+                    id(valberg_climate).current_temperature_clear_differs_from_bus();
+                  if (!should_process_stable(bus_differs)) {
+                    return;
+                  }
+
+                  id(valberg_power_on) = true;
+                  id(valberg_mode_code) = 2;
+                  id(valberg_power).publish_state(true);
+                  id(valberg_cooling_demand).publish_state(demand);
+                  id(valberg_mode).publish_state("Dry");
+                  id(valberg_fan_speed).publish_state("1");
+                  id(valberg_target_temperature).publish_state(nanf(""));
+                  id(valberg_ambient_temperature).publish_state(nanf(""));
+                  id(valberg_remote_mode).publish_state("Dry");
+                  id(valberg_remote_fan).publish_state("1");
+                  id(valberg_climate).set_mode_from_bus(2);
+                  id(valberg_climate).set_cooling_demand_from_bus(demand);
+                  id(valberg_climate).clear_target_from_bus();
+                  id(valberg_climate).clear_current_temperature_from_bus();
+                  publish_climate = true;
+                } else if (aa == 0x8E && family == 0x20 && (status == 0x00 || status == 0x04) && fan_speed > 0) {
+                  const bool bus_differs =
+                    id(valberg_climate).mode_differs_from_bus(4) ||
+                    id(valberg_climate).cooling_demand_differs_from_bus(false) ||
+                    id(valberg_climate).fan_differs_from_bus(fan_speed) ||
+                    id(valberg_climate).target_clear_differs_from_bus() ||
+                    id(valberg_climate).current_temperature_clear_differs_from_bus();
+                  if (!should_process_stable(bus_differs)) {
+                    return;
+                  }
+
+                  id(valberg_power_on) = true;
+                  id(valberg_mode_code) = 4;
+                  id(valberg_fan_code) = fan_speed == 1 ? 1 : (fan_speed == 2 ? 2 : 4);
+                  id(valberg_power).publish_state(true);
+                  id(valberg_cooling_demand).publish_state(false);
+                  id(valberg_mode).publish_state("Fan");
+                  publish_fan_speed(fan_speed);
+                  id(valberg_target_temperature).publish_state(nanf(""));
+                  id(valberg_ambient_temperature).publish_state(nanf(""));
+                  id(valberg_remote_mode).publish_state("Fan");
+                  if (fan_speed == 1) id(valberg_remote_fan).publish_state("1");
+                  else if (fan_speed == 2) id(valberg_remote_fan).publish_state("2");
+                  else if (fan_speed == 3) id(valberg_remote_fan).publish_state("3");
+                  id(valberg_climate).set_mode_from_bus(4);
+                  id(valberg_climate).set_cooling_demand_from_bus(false);
+                  id(valberg_climate).set_fan_from_bus(fan_speed);
+                  id(valberg_climate).clear_target_from_bus();
+                  id(valberg_climate).clear_current_temperature_from_bus();
+                  publish_climate = true;
+                } else if (aa == 0x8E && bb == 0xEE && family == 0x20 && (status == 0x00 || status == 0x04)) {
+                  int current_fan_speed = 1;
+                  if (id(valberg_fan_code) == 2) current_fan_speed = 2;
+                  else if (id(valberg_fan_code) == 4) current_fan_speed = 3;
+                  const bool bus_differs =
+                    id(valberg_climate).mode_differs_from_bus(4) ||
+                    id(valberg_climate).cooling_demand_differs_from_bus(false) ||
+                    id(valberg_climate).fan_differs_from_bus(current_fan_speed) ||
+                    id(valberg_climate).target_clear_differs_from_bus() ||
+                    id(valberg_climate).current_temperature_clear_differs_from_bus();
+                  if (!should_process_stable(bus_differs)) {
+                    return;
+                  }
+
+                  id(valberg_power_on) = true;
+                  id(valberg_mode_code) = 4;
+                  id(valberg_power).publish_state(true);
+                  id(valberg_cooling_demand).publish_state(false);
+                  id(valberg_mode).publish_state("Fan");
+                  publish_fan_speed(current_fan_speed);
+                  id(valberg_target_temperature).publish_state(nanf(""));
+                  id(valberg_ambient_temperature).publish_state(nanf(""));
+                  id(valberg_remote_mode).publish_state("Fan");
+                  if (current_fan_speed == 1) id(valberg_remote_fan).publish_state("1");
+                  else if (current_fan_speed == 2) id(valberg_remote_fan).publish_state("2");
+                  else if (current_fan_speed == 3) id(valberg_remote_fan).publish_state("3");
+                  id(valberg_climate).set_mode_from_bus(4);
+                  id(valberg_climate).set_cooling_demand_from_bus(false);
+                  id(valberg_climate).set_fan_from_bus(current_fan_speed);
+                  id(valberg_climate).clear_target_from_bus();
+                  id(valberg_climate).clear_current_temperature_from_bus();
+                  publish_climate = true;
+                } else if (family == 0x80 && (status == 0x10 || status == 0x14) && has_temperature) {
+                  const bool demand = status == 0x14;
+                  const bool bus_differs =
+                    id(valberg_climate).mode_differs_from_bus(1) ||
+                    id(valberg_climate).cooling_demand_differs_from_bus(demand) ||
+                    id(valberg_climate).target_differs_from_bus(temperature) ||
+                    id(valberg_climate).current_temperature_clear_differs_from_bus();
+                  if (!should_process_stable(bus_differs)) {
+                    return;
+                  }
+
+                  id(valberg_power_on) = true;
+                  id(valberg_mode_code) = 1;
+                  id(valberg_target_temp) = static_cast<int>(temperature + 0.5f);
+                  id(valberg_power).publish_state(true);
+                  id(valberg_cooling_demand).publish_state(demand);
+                  id(valberg_mode).publish_state("Cool");
+                  id(valberg_target_temperature).publish_state(temperature);
+                  id(valberg_ambient_temperature).publish_state(nanf(""));
+                  id(valberg_remote_mode).publish_state("Cool");
+                  id(valberg_remote_temperature).publish_state(temperature);
+                  id(valberg_climate).set_mode_from_bus(1);
+                  id(valberg_climate).set_cooling_demand_from_bus(demand);
+                  id(valberg_climate).set_target_from_bus(temperature);
+                  id(valberg_climate).clear_current_temperature_from_bus();
+                  publish_climate = true;
+                } else if (family == 0x80 && (status == 0x00 || status == 0x04) && fan_speed > 0) {
+                  const bool demand = status == 0x04;
+                  const bool bus_differs =
+                    id(valberg_climate).mode_differs_from_bus(1) ||
+                    id(valberg_climate).cooling_demand_differs_from_bus(demand) ||
+                    id(valberg_climate).fan_differs_from_bus(fan_speed) ||
+                    id(valberg_climate).current_temperature_clear_differs_from_bus();
+                  if (!should_process_stable(bus_differs)) {
+                    return;
+                  }
+
+                  id(valberg_power_on) = true;
+                  id(valberg_mode_code) = 1;
+                  id(valberg_fan_code) = fan_speed == 1 ? 1 : (fan_speed == 2 ? 2 : 4);
+                  id(valberg_power).publish_state(true);
+                  id(valberg_cooling_demand).publish_state(demand);
+                  id(valberg_mode).publish_state("Cool");
+                  publish_fan_speed(fan_speed);
+                  id(valberg_ambient_temperature).publish_state(nanf(""));
+                  id(valberg_remote_mode).publish_state("Cool");
+                  if (fan_speed == 1) id(valberg_remote_fan).publish_state("1");
+                  else if (fan_speed == 2) id(valberg_remote_fan).publish_state("2");
+                  else if (fan_speed == 3) id(valberg_remote_fan).publish_state("3");
+                  id(valberg_climate).set_mode_from_bus(1);
+                  id(valberg_climate).set_cooling_demand_from_bus(demand);
+                  id(valberg_climate).set_fan_from_bus(fan_speed);
+                  id(valberg_climate).clear_current_temperature_from_bus();
+                  publish_climate = true;
+                }
+              }
+
+              if (publish_climate) {
+                id(valberg_climate).publish_bus_state();
+              }
+
+              return;
+            }
+          }
+
+          if ((int32_t) (id(irin_rx_mute_until) - millis()) > 0) {
+            return;
+          }
+
+          if (!publish_gpio16_raw_diagnostics) {
+            return;
+          }
+
+          char decoded[180] = {0};
+          size_t used = snprintf(decoded, sizeof(decoded), "%lu bits=", (unsigned long) seq);
+          uint8_t bytes_lsb[12] = {0};
+          uint8_t bytes_msb[12] = {0};
+          size_t bit_count = 0;
+
+          for (size_t pos = 2; pos + 1 < x.size() && bit_count < 96; pos += 2) {
+            const int32_t mark = x[pos] < 0 ? -x[pos] : x[pos];
+            const int32_t space = x[pos + 1] < 0 ? -x[pos + 1] : x[pos + 1];
+            if (mark < 250 || mark > 900) {
+              break;
+            }
+
+            int bit = -1;
+            if (space >= 350 && space <= 900) {
+              bit = 0;
+            } else if (space >= 1200 && space <= 2200) {
+              bit = 1;
+            } else {
+              break;
+            }
+
+            bytes_lsb[bit_count / 8] |= bit << (bit_count % 8);
+            bytes_msb[bit_count / 8] = (bytes_msb[bit_count / 8] << 1) | bit;
+            bit_count++;
+          }
+
+          used += snprintf(decoded + used, sizeof(decoded) - used, "%u lsb=", (unsigned) bit_count);
+          for (size_t i = 0; i < (bit_count + 7) / 8 && i < 12 && used + 4 < sizeof(decoded); i++) {
+            used += snprintf(decoded + used, sizeof(decoded) - used, "%s%02X", i == 0 ? "" : " ", bytes_lsb[i]);
+          }
+          used += snprintf(decoded + used, sizeof(decoded) - used, " msb=");
+          for (size_t i = 0; i < (bit_count + 7) / 8 && i < 12 && used + 4 < sizeof(decoded); i++) {
+            used += snprintf(decoded + used, sizeof(decoded) - used, "%s%02X", i == 0 ? "" : " ", bytes_msb[i]);
+          }
+          id(irin_decoded).publish_state(decoded);
+
+          if (bit_count >= 40) {
+            static uint32_t valid_seq = 0;
+            valid_seq++;
+
+            char capture[180] = {0};
+            size_t cap_used = snprintf(
+              capture,
+              sizeof(capture),
+              "%lu raw=%lu bits=%u lsb=",
+              (unsigned long) valid_seq,
+              (unsigned long) seq,
+              (unsigned) bit_count
+            );
+            for (size_t i = 0; i < (bit_count + 7) / 8 && i < 12 && cap_used + 4 < sizeof(capture); i++) {
+              cap_used += snprintf(capture + cap_used, sizeof(capture) - cap_used, "%s%02X", i == 0 ? "" : " ", bytes_lsb[i]);
+            }
+
+            text_sensor::TextSensor *slot = nullptr;
+            switch ((valid_seq - 1) % 8) {
+              case 0: slot = id(irin_capture_1); break;
+              case 1: slot = id(irin_capture_2); break;
+              case 2: slot = id(irin_capture_3); break;
+              case 3: slot = id(irin_capture_4); break;
+              case 4: slot = id(irin_capture_5); break;
+              case 5: slot = id(irin_capture_6); break;
+              case 6: slot = id(irin_capture_7); break;
+              default: slot = id(irin_capture_8); break;
+            }
+            slot->publish_state(capture);
+          }
+
+climate:
+  - platform: valberg_ac
+    id: valberg_climate
+    name: "Climatiseur"
+    transmitter_id: irin_tx
+    visual:
+      min_temperature: 16 °C
+      max_temperature: 31 °C
+      temperature_step:
+        target_temperature: 1 °C
+        current_temperature: 1 °C
+
+text_sensor:
+  - platform: template
+    id: irin_summary
+    name: "IRIN summary"
+    icon: "mdi:remote"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_raw_1
+    name: "IRIN raw 1"
+    icon: "mdi:code-array"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_raw_2
+    name: "IRIN raw 2"
+    icon: "mdi:code-array"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_raw_3
+    name: "IRIN raw 3"
+    icon: "mdi:code-array"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_raw_4
+    name: "IRIN raw 4"
+    icon: "mdi:code-array"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_raw_5
+    name: "IRIN raw 5"
+    icon: "mdi:code-array"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_decoded
+    name: "IRIN decoded"
+    icon: "mdi:code-braces"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_1
+    name: "IRIN capture 1"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_2
+    name: "IRIN capture 2"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_3
+    name: "IRIN capture 3"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_4
+    name: "IRIN capture 4"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_5
+    name: "IRIN capture 5"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_6
+    name: "IRIN capture 6"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_7
+    name: "IRIN capture 7"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_capture_8
+    name: "IRIN capture 8"
+    icon: "mdi:history"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: irin_last_tx
+    name: "IRIN last TX"
+    icon: "mdi:remote"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: valberg_remote_state
+    name: "Telecommande etat voulu"
+    icon: "mdi:remote"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: valberg_mode
+    name: "Mode"
+    icon: "mdi:air-conditioner"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: valberg_fan_speed
+    name: "Vitesse ventilateur"
+    icon: "mdi:fan"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: valberg_stable_frame
+    name: "Trame stable"
+    icon: "mdi:code-braces"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: valberg_capture_frame
+    name: "Trame capture"
+    icon: "mdi:radar"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: valberg_transition_frame
+    name: "Trame transition"
+    icon: "mdi:pulse"
+    entity_category: diagnostic
+    internal: true
+    update_interval: never
+
+sensor:
+  - platform: template
+    id: valberg_target_temperature
+    name: "Consigne"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    id: valberg_ambient_temperature
+    name: "Temperature ambiante affichee"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+
+select:
+  - platform: template
+    id: valberg_remote_mode
+    name: "Telecommande mode"
+    icon: "mdi:air-conditioner"
+    internal: true
+    optimistic: true
+    initial_option: "Dry"
+    options:
+      - "Off"
+      - "Cool"
+      - "Dry"
+      - "Fan"
+    set_action:
+      - lambda: |-
+          if (x == "Off") {
+            id(valberg_power_on) = false;
+          } else if (x == "Cool") {
+            id(valberg_power_on) = true;
+            id(valberg_mode_code) = 1;
+          } else if (x == "Dry") {
+            id(valberg_power_on) = true;
+            id(valberg_mode_code) = 2;
+          } else if (x == "Fan") {
+            id(valberg_power_on) = true;
+            id(valberg_mode_code) = 4;
+          }
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0
+
+  - platform: template
+    id: valberg_remote_fan
+    name: "Telecommande vitesse ventilateur"
+    icon: "mdi:fan"
+    internal: true
+    optimistic: true
+    initial_option: "1"
+    options:
+      - "1"
+      - "2"
+      - "3"
+    set_action:
+      - lambda: |-
+          if (x == "1") {
+            id(valberg_fan_code) = 1;
+          } else if (x == "2") {
+            id(valberg_fan_code) = 2;
+          } else if (x == "3") {
+            id(valberg_fan_code) = 4;
+          }
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0x10
+
+number:
+  - platform: template
+    id: valberg_remote_temperature
+    name: "Telecommande consigne"
+    icon: "mdi:thermometer"
+    internal: true
+    optimistic: true
+    min_value: 16
+    max_value: 31
+    step: 1
+    initial_value: 24
+    set_action:
+      - lambda: |-
+          int value = static_cast<int>(x + 0.5f);
+          if (value < 16) value = 16;
+          if (value > 31) value = 31;
+          id(valberg_target_temp) = value;
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0x20
+
+switch:
+  - platform: template
+    id: valberg_remote_swing
+    name: "Telecommande swing"
+    icon: "mdi:swap-vertical"
+    internal: true
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: |-
+          id(valberg_swing_on) = true;
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0x40
+    turn_off_action:
+      - lambda: |-
+          id(valberg_swing_on) = false;
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0x40
+
+binary_sensor:
+  - platform: status
+    name: "Statut"
+    entity_category: diagnostic
+
+  - platform: template
+    id: valberg_power
+    name: "Allume"
+    icon: "mdi:power"
+    device_class: power
+
+  - platform: template
+    id: valberg_cooling_demand
+    name: "Demande froid"
+    icon: "mdi:snowflake"
+
+button:
+  - platform: template
+    id: valberg_remote_off
+    name: "Telecommande mode Off"
+    icon: "mdi:power"
+    internal: true
+    on_press:
+      - lambda: |-
+          id(valberg_power_on) = false;
+          id(valberg_remote_mode).publish_state("Off");
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0
+
+  - platform: template
+    id: valberg_remote_cool
+    name: "Telecommande mode Cool"
+    icon: "mdi:snowflake"
+    internal: true
+    on_press:
+      - lambda: |-
+          id(valberg_power_on) = true;
+          id(valberg_mode_code) = 1;
+          id(valberg_remote_mode).publish_state("Cool");
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0
+
+  - platform: template
+    id: valberg_remote_dry
+    name: "Telecommande mode Dry"
+    icon: "mdi:water-percent"
+    internal: true
+    on_press:
+      - lambda: |-
+          id(valberg_power_on) = true;
+          id(valberg_mode_code) = 2;
+          id(valberg_remote_mode).publish_state("Dry");
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0
+
+  - platform: template
+    id: valberg_remote_fan_mode
+    name: "Telecommande mode Fan"
+    icon: "mdi:fan"
+    internal: true
+    on_press:
+      - lambda: |-
+          id(valberg_power_on) = true;
+          id(valberg_mode_code) = 4;
+          id(valberg_remote_mode).publish_state("Fan");
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0
+
+  - platform: template
+    id: valberg_remote_apply
+    name: "Telecommande envoyer etat courant"
+    icon: "mdi:remote"
+    internal: true
+    on_press:
+      - script.execute:
+          id: irin_send_current_state
+          command_flag: 0
+
+  - platform: template
+    id: irin_replay_fan_mode_speed_1
+    name: "IRIN Replay Fan Mode Speed 1"
+    icon: "mdi:fan-speed-1"
+    entity_category: diagnostic
+    internal: true
+    on_press:
+      - lambda: |-
+          id(irin_last_tx).publish_state("Fan mode speed 1: 18 29 80 08 00 00 DA");
+      - script.execute:
+          id: irin_send_frame
+          b0: 0x18
+          b1: 0x29
+          b2: 0x80
+          b3: 0x08
+          b4: 0x00
+          b5: 0x00
+          b6: 0xDA
+
+  - platform: template
+    id: irin_replay_fan_mode_speed_2
+    name: "IRIN Replay Fan Mode Speed 2"
+    icon: "mdi:fan-speed-2"
+    entity_category: diagnostic
+    internal: true
+    on_press:
+      - lambda: |-
+          id(irin_last_tx).publish_state("Fan mode speed 2: 18 29 40 08 00 00 5A");
+      - script.execute:
+          id: irin_send_frame
+          b0: 0x18
+          b1: 0x29
+          b2: 0x40
+          b3: 0x08
+          b4: 0x00
+          b5: 0x00
+          b6: 0x5A
+
+  - platform: template
+    id: irin_replay_fan_mode_speed_3
+    name: "IRIN Replay Fan Mode Speed 3"
+    icon: "mdi:fan-speed-3"
+    entity_category: diagnostic
+    internal: true
+    on_press:
+      - lambda: |-
+          id(irin_last_tx).publish_state("Fan mode speed 3: 18 29 20 08 00 00 1A");
+      - script.execute:
+          id: irin_send_frame
+          b0: 0x18
+          b1: 0x29
+          b2: 0x20
+          b3: 0x08
+          b4: 0x00
+          b5: 0x00
+          b6: 0x1A
+
+  - platform: restart
+    name: "Redemarrer"
+    entity_category: diagnostic

@@ -1,0 +1,18 @@
+# ESPHome local state and credentials
+/.esphome/
+/secrets.yaml
+
+# Python/cache files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# KiCad local/generated artifacts
+hardware/kicad/gerbers/
+hardware/kicad/drc.rpt
+hardware/kicad/*.kicad_prl
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

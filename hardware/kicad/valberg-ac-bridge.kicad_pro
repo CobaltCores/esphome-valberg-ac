@@ -1,0 +1,70 @@
+{
+  "meta": {
+    "filename": "valberg-ac-bridge.kicad_pro",
+    "version": 1
+  },
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.1,
+        "copper_line_width": 0.4,
+        "copper_text_size_h": 1.5,
+        "copper_text_size_v": 1.5,
+        "copper_text_thickness": 0.3,
+        "silk_line_width": 0.12,
+        "silk_text_size_h": 1.0,
+        "silk_text_size_v": 1.0,
+        "silk_text_thickness": 0.15,
+        "track_width": 0.45,
+        "via_diameter": 0.8,
+        "via_drill": 0.4
+      }
+    }
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.25,
+        "track_width": 0.35,
+        "via_diameter": 0.8,
+        "via_drill": 0.4,
+        "wire_width": 0.25,
+        "nets": [
+          "SDA_AC",
+          "SDA_DIV",
+          "IRIN_AC",
+          "IR_EN",
+          "IRIN_DRV",
+          "+3V3"
+        ]
+      },
+      {
+        "name": "Power",
+        "clearance": 0.3,
+        "track_width": 0.7,
+        "via_diameter": 1.0,
+        "via_drill": 0.5,
+        "wire_width": 0.35,
+        "nets": [
+          "GND",
+          "AC_5V",
+          "+5V"
+        ]
+      }
+    ]
+  },
+  "libraries": {
+    "pinned_footprint_libs": [
+      "valberg_ac"
+    ],
+    "pinned_symbol_libs": []
+  },
+  "schematic": {},
+  "sheets": [
+    [
+      "5ab10d3a-bdfc-5264-b9a1-0e545b464fac",
+      ""
+    ]
+  ]
+}

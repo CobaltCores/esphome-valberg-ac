@@ -1,0 +1,12 @@
+Reference,Value,Footprint,Notes
+U2,ESP32-S3 DevKit,"2x22 header, 25.4mm row spacing",Verify against real module before ordering
+U1,SN74AHCT125N,DIP-14 W7.62mm,"AHCT buffer, through-hole"
+J1,AC harness,1x4 2.54mm header,"Pin1 red +5V, pin2 blue GND, pin3 orange SDA, pin4 yellow IRIN"
+JP1,5V isolate,1x2 2.54mm header + shunt,Open before USB flashing if AC harness is connected
+R1,10k,DIN0207 axial 7.62mm,SDA top divider resistor
+R2,20k,DIN0207 axial 7.62mm,18k also safe; 22k acceptable with voltage check
+R3,10k,DIN0207 axial 7.62mm,Pull-up /1OE to ESP 3V3
+R4,1k,DIN0207 axial 7.62mm,Series resistor U1 1Y to IRIN
+C1,100nF,Ceramic disc P2.50mm,U1 decoupling
+C2,"470uF or 1000uF, >=16V",Radial electrolytic D10 P5,"Bulk cap near ESP; + to +5V, - to GND"
+C3,100nF,Ceramic disc P2.50mm,ESP local decoupling

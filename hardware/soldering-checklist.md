@@ -8,6 +8,29 @@ Purpose:
 - Drive the AC `IRIN` command input from ESP `GPIO18` through a `SN74AHCT125N`.
 - Power the ESP from the AC logic `+5V` net in normal use, using insulated jumpers rather than long solder rails.
 
+## Reference photos
+
+Control board overview:
+
+![VALBERG control board overview](../docs/images/control-board-overview.jpg)
+
+Signal point close-up. Use the silkscreen labels on your own board and verify
+with a meter before soldering:
+
+![VALBERG signal point close-up](../docs/images/control-board-signal-points.jpg)
+
+Prototype top side:
+
+The prototype shown here is the real first working perfboard build, not a
+soldering beauty contest. Use the photos to recognize the layout and parts; use
+the netlist below as the source of truth.
+
+![Prototype top side](../docs/images/prototype-top.jpg)
+
+Prototype solder side:
+
+![Prototype solder side](../docs/images/prototype-bottom.jpg)
+
 ## Parts
 
 - ESP32-S3 DevKit.

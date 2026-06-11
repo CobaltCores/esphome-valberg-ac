@@ -19,8 +19,8 @@ The result is a closed-loop integration: commands are sent through `IRIN`, then 
 3. Copy `secrets.example.yaml` to `secrets.yaml` and fill in your Wi-Fi values.
 4. Flash the ESP32-S3 with ESPHome:
 
-   ```powershell
-   python -m esphome run .\valberg-ac.yaml
+   ```sh
+   esphome run valberg-ac.yaml
    ```
 
 5. Add the ESPHome device in Home Assistant.
@@ -71,6 +71,21 @@ See:
 
 - `hardware/soldering-checklist.md` for the validated wiring.
 - `hardware/kicad/` for the KiCad PCB v1 and Gerber zip.
+- `docs/protocol.md` for the decoded IRIN and SDA protocol notes.
+
+Reference photos:
+
+![VALBERG control board overview](docs/images/control-board-overview.jpg)
+
+![VALBERG signal point close-up](docs/images/control-board-signal-points.jpg)
+
+The hand-wired prototype below is the real first working perfboard build, not a
+soldering beauty contest. Use it for orientation; use the wiring checklist and
+KiCad files as the electrical reference.
+
+![Prototype top side](docs/images/prototype-top.jpg)
+
+![Prototype solder side](docs/images/prototype-bottom.jpg)
 
 ## Wiring Summary
 
@@ -104,8 +119,14 @@ integration. Clone/copy the whole folder into the machine that runs ESPHome.
 
 Copy the example secrets file:
 
+```sh
+cp secrets.example.yaml secrets.yaml
+```
+
+Windows PowerShell equivalent:
+
 ```powershell
-Copy-Item secrets.example.yaml secrets.yaml
+Copy-Item .\secrets.example.yaml .\secrets.yaml
 ```
 
 Edit `secrets.yaml`:
@@ -118,11 +139,17 @@ fallback_ap_password: "CHANGE_ME_8_CHARS_MIN"
 
 Flash with ESPHome:
 
-```powershell
-python -m esphome run .\valberg-ac.yaml
+```sh
+esphome run valberg-ac.yaml
 ```
 
-For OTA updates, use the device name/IP shown by ESPHome or Home Assistant.
+If ESPHome is installed as a Python module:
+
+```sh
+python -m esphome run valberg-ac.yaml
+```
+
+For OTA updates, use the device name or IP shown by ESPHome or Home Assistant.
 
 ## Home Assistant
 
@@ -156,7 +183,13 @@ Important: verify the ESP32-S3 DevKit footprint against your real module before 
 
 ## Compatibility
 
-Only the VALBERG EX-AC12-21 has been tested. Similar portable AC units may share the same internal protocol, but this is not confirmed.
+Only the VALBERG EX-AC12-21 has been tested. Similar portable AC units,
+especially Electra-style rebadged models, may share the same internal protocol,
+but this is not confirmed.
+
+If this works on another model, please open an issue with the exact brand,
+model, board photos, and any required firmware changes. Compatibility should be
+confirmed by real hardware reports, not assumed from branding alone.
 
 ## Troubleshooting
 
